@@ -93,8 +93,6 @@ function compute!(Z::AbstractMatrix,
                   basis::SolidHarmonics{L, NORM, STATIC},
                   Rs::AbstractVector{<: SVector{3}},
                   st = (; Flm = basis.Flm)) where {L, NORM, STATIC}
-   # single batched path for all backends: KernelAbstractions, one point per
-   # work-item; the CPU backend auto-multithreads across the batch.
    ka_solid_harmonics!(Z, nothing, Val{L}(), Rs, st.Flm)
    return Z
 end

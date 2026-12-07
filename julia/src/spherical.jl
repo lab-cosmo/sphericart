@@ -92,11 +92,8 @@ function compute_with_gradients(basis::SphericalHarmonics{L},
 end
 
 
-# A single KernelAbstractions kernel serves all backends (CPU + GPU) via
-# `get_backend`. The `Val{true}()` selects the spherical path: the inputs are
-# rescaled to the unit sphere and the gradient is projected onto it, in-kernel.
-# (The single-input methods above keep the fast unrolled solid path and do the
-# normalise/project on the host.)
+# `Val{true}()` selects spherical evaluation in the batched recurrence.
+# It rescales each input to the unit sphere and projects its gradient.
 
 function compute!(Y::AbstractMatrix, basis::SphericalHarmonics{L},
                   Rs::AbstractVector{<: SVector{3}},

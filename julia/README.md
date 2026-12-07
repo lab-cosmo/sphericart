@@ -21,12 +21,13 @@ backed by two implementations:
 - a fully unrolled, **generated** implementation for a single `𝐫::SVector{3, T}`
   input, returning the harmonics as an `SVector`. This is the fastest option for
   single inputs and is used by default for small `L` (see the `static` keyword).
-- a [KernelAbstractions](https://github.com/JuliaGPU/KernelAbstractions.jl)
-  **batched** implementation for collections of inputs. The same kernel runs on
-  the CPU (multi-threaded across the batch when Julia is started with several
-  threads) and on CUDA, AMD, Apple and Intel GPU devices — just pass a GPU array
-  of inputs to `compute` / `compute!`. It works for any real element type
-  (`Float32`, `Float64`, `Float128`, ...).
+- a **batched** implementation for collections of inputs that uses
+  [KernelAbstractions](https://github.com/JuliaGPU/KernelAbstractions.jl).
+  CPU batches can use multiple Julia threads and support real element types
+  such as `Float32`, `Float64`, and `Float128`. With KernelAbstractions 0.10,
+  `Float128` and other types outside the PoCL path use the same recurrence in
+  native Julia. CUDA, AMD, Apple, and Intel GPUs use the KernelAbstractions
+  kernel with element types supported by the device.
 
 For single inputs the generated implementation is far superior in performance;
 for batches use the batched path, which is what `compute(basis, Rs)` and the

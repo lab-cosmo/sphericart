@@ -1,4 +1,5 @@
 using SpheriCart, StaticArrays, LinearAlgebra, Quadmath, Printf, Test
+using SpheriCart: SphericalHarmonics
 
 
 ##
@@ -42,6 +43,27 @@ for L = 4:4:20
    @test ∇err_64 < tol_64
 end
 println()
+
+@testset "Batched spherical Float128" begin
+   basis = SphericalHarmonics(3; T = Float128, static = true)
+   points = [SVector{3, Float128}(1, 2, 3), SVector{3, Float128}(-2, 3, 5)]
+   Y = compute(basis, points)
+   Yg, dY = compute_with_gradients(basis, points)
+   @test eltype(Y) === Float128
+   @test eltype(dY) === SVector{3, Float128}
+   @test Y == Yg
+   for (j, point) in enumerate(points)
+      reference, reference_grad = compute_with_gradients(basis, point)
+      @test Y[j, :] ≈ reference rtol=1e-14
+      @test dY[j, :] ≈ reference_grad rtol=1e-14
+      @test maximum(abs(dot(point, grad)) for grad in dY[j, :]) < 128eps(Float128)
+   end
+
+   # Float64 coordinates still need the host path when the prefactors are Float128.
+   points64 = [Float64.(point) for point in points]
+   basis64 = SphericalHarmonics(3; T = Float64)
+   @test compute(basis, points64) ≈ compute(basis64, points64) rtol=1e-14
+end
 
 ##
 
