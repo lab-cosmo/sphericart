@@ -1,12 +1,6 @@
 
-#  Single batched evaluation path for all backends (CPU + every GPU) and all
-#  element types (incl. Float128 etc.).
-#
-#  One KernelAbstractions kernel runs one point per work-item; on the CPU backend
-#  it auto-multithreads across the `ndrange`. The kernel is an ordinary looped
-#  `@kernel` (NOT `@generated`) so it works for element types that are only
-#  loaded after this package (a `@generated` body would hit a world-age error,
-#  e.g. with Quadmath's Float128).
+#  One recurrence serves the KernelAbstractions kernel and the native Julia
+#  fallback for host types such as Float128 on KernelAbstractions 0.10.
 #
 #  The associated-Legendre table `Q` only ever needs rows `l, l-1, l-2`, so it is
 #  stored in a *rolling* 3-row buffer of width `L+1` (column `_qcol(L,l,m)`),
@@ -21,8 +15,10 @@
 using KernelAbstractions
 using KernelAbstractions: @kernel, @index, @Const, @localmem, @uniform,
                           @groupsize, get_backend, synchronize
-using StaticArrays: SMatrix, SVector, SA
+using StaticArrays: SVector, SA
 using LinearAlgebra: dot
+
+const _KA_USES_POCL = pkgversion(KernelAbstractions) >= v"0.10"
 
 
 # column into the rolling 3-row Q buffer for (l, m), m = 0:l, 1-based.
@@ -33,9 +29,8 @@ using LinearAlgebra: dot
 ```
 ka_solid_harmonics!(Z, dZ, ::Val{L}, [::Val{SH}], Rs, Flm, GRPSZ = 32)
 ```
-KernelAbstractions launcher for the (solid or spherical) harmonics basis on a
-batch of points. Works for any backend (CPU + GPU) inferred from `Z`, and any
-element type.
+Batched launcher for the solid or spherical harmonics basis. The backend is
+inferred from `Z`. Host types outside the PoCL path use native Julia.
 * `Z, dZ` : output arrays; if `dZ === nothing` only `Z` is evaluated.
 * `L`     : maximum degree.
 * `SH`    : `true` for spherical, `false` for solid harmonics (default `false`).
@@ -55,6 +50,17 @@ function ka_solid_harmonics!(Z, dZ, ::Val{L}, ::Val{SH},
    end
 
    backend = get_backend(Z)   # assume same backend for dZ
+   if _KA_USES_POCL && backend isa KernelAbstractions.CPU
+      gradient_type = isnothing(dZ) ? eltype(Z) : eltype(eltype(dZ))
+      types = (eltype(Z), eltype(eltype(Rs)), eltype(Flm), gradient_type)
+      # PoCL compiles host kernels as OpenCL. Keep the generic Julia path for
+      # Float128 and other host types outside the Float32/Float64 kernel path.
+      if !all(T -> T === Float32 || T === Float64, types) ||
+            (Float64 in types && !KernelAbstractions.supports_float64(backend))
+         return _native_harmonics!(Z, dZ, Val(L), Val(SH), Rs, Flm)
+      end
+   end
+
    solidh_main! = _ka_solidh_main!(backend, (GRPSZ,))
    solidh_main!(Z, dZ, Val{L}(), Val{SH}(), Rs, Flm; ndrange = (nRs,))
    synchronize(backend)
@@ -78,13 +84,34 @@ ka_solid_harmonics_with_grad!(Z, dZ, ::Val{L},
    ka_solid_harmonics!(Z, dZ, Val{L}(), Val{false}(), Rs, Flm, GRPSZ)
 
 
+function _native_harmonics!(Z, dZ, ::Val{L}, ::Val{SH}, Rs, Flm) where {L, SH}
+   nRs = length(Rs)
+   nRs == 0 && return nothing
+
+   T = eltype(Z)
+   constants = (sqrt(T(2)), one(T), zero(T))
+   chunksize = cld(nRs, Threads.nthreads())
+
+   # Each chunk owns its scratch and reuses it across its points.
+   Threads.@threads for first_row in 1:chunksize:nRs
+      scratch = (Vector{T}(undef, 1), Vector{T}(undef, 1), Vector{T}(undef, 1),
+                 Vector{T}(undef, 1), Vector{T}(undef, 1),
+                 Matrix{T}(undef, 1, L+1), Matrix{T}(undef, 1, L+1),
+                 Matrix{T}(undef, 1, 3*(L+1)))
+      for j in first_row:min(first_row + chunksize - 1, nRs)
+         _harmonics_point!(Z, dZ, Val(L), Val(SH), Rs, Flm, j, 1, scratch, constants)
+      end
+   end
+   return nothing
+end
+
+
 @kernel function _ka_solidh_main!(Z, dZ, ::Val{L}, ::Val{SH},
                                   @Const(Rs), @Const(Flm)) where {L, SH}
    j  = @index(Global, Linear)
    jl = @index(Local, Linear)
 
    @uniform len_grp = prod(@groupsize())
-   @uniform WITHGRAD = !isnothing(dZ)
    @uniform T = eltype(Z)
    @uniform rt2 = sqrt(T(2))
    @uniform _1 = one(T)
@@ -99,6 +126,19 @@ ka_solid_harmonics_with_grad!(Z, dZ, ::Val{L},
    s  = @localmem T (len_grp, L+1)
    c  = @localmem T (len_grp, L+1)
    Q  = @localmem T (len_grp, 3*(L+1))   # rolling 3-row buffer (rows l, l-1, l-2)
+
+   _harmonics_point!(Z, dZ, Val(L), Val(SH), Rs, Flm, j, jl,
+                     (x, y, z, r², r, s, c, Q), (rt2, _1, _0))
+   nothing
+end
+
+
+@inline function _harmonics_point!(Z, dZ, ::Val{L}, ::Val{SH}, Rs, Flm, j, jl,
+                                   scratch, constants) where {L, SH}
+   T = eltype(Z)
+   WITHGRAD = !isnothing(dZ)
+   x, y, z, r², r, s, c, Q = scratch
+   rt2, _1, _0 = constants
 
    # ---- load coordinates
    x[jl], y[jl], z[jl] = Rs[j].data
