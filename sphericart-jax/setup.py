@@ -1,4 +1,5 @@
 import os
+import shlex
 import subprocess
 import sys
 
@@ -35,7 +36,12 @@ class cmake_ext(build_ext):
 
         os.makedirs(build_dir, exist_ok=True)
 
-        cmake_options = [
+        # CMAKE_ARGS (set e.g. by conda-forge) comes first, so the options below
+        # take precedence. Backslashes are doubled to keep Windows paths intact.
+        cmake_args = os.environ.get("CMAKE_ARGS", "")
+        if sys.platform == "win32":
+            cmake_args = cmake_args.replace("\\", "\\\\")
+        cmake_options = shlex.split(cmake_args) + [
             "-DCMAKE_BUILD_TYPE=Release",
             f"-DCMAKE_INSTALL_PREFIX={install_dir}",
             f"-DPython_EXECUTABLE={sys.executable}",
